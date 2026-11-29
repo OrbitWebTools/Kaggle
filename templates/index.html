@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI Comic Fight Studio — Kaggle Dual-T4 Engine</title>
+<style>
+  :root {
+    --bg: #0b0d13;
+    --panel: #141824;
+    --panel-2: #1c2233;
+    --border: #2a324a;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #ef4444;
+    --accent-2: #f97316;
+    --green: #10b981;
+    --blue: #3b82f6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  header {
+    background: linear-gradient(90deg, #16111d 0%, #141824 60%, #1f1318 100%);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 22px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    position: sticky;
+    top: 0;
+    z-index: 50;
+  }
+  .brand { font-weight: 800; font-size: 1.15rem; letter-spacing: 0.4px; display: flex; align-items: center; gap: 10px; }
+  .badge { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.4); padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; }
+  .telemetry { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 0.78rem; }
+  .pill { background: var(--panel-2); border: 1px solid var(--border); padding: 5px 10px; border-radius: 8px; color: var(--muted); }
+  .pill strong { color: var(--text); }
+  .container { max-width: 1320px; margin: 0 auto; padding: 20px; display: grid; grid-template-columns: 390px 1fr; gap: 20px; }
+  @media (max-width: 960px) { .container { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
+  .card h2 { margin: 0 0 14px 0; font-size: 1rem; text-transform: uppercase; letter-spacing: 0.6px; color: #e2e8f0; }
+  label { display: block; font-size: 0.8rem; color: var(--muted); margin: 10px 0 5px; font-weight: 600; }
+  input[type="text"], textarea, select {
+    width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text);
+    border-radius: 9px; padding: 10px 12px; font-size: 0.9rem; outline: none;
+  }
+  input[type="text"]:focus, textarea:focus, select:focus { border-color: var(--accent); }
+  textarea { min-height: 155px; resize: vertical; font-family: inherit; }
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .btn {
+    border: none; border-radius: 9px; padding: 10px 15px; font-weight: 700; font-size: 0.86rem;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    transition: opacity 0.15s, transform 0.08s;
+  }
+  .btn:hover { opacity: 0.92; }
+  .btn:active { transform: scale(0.98); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; width: 100%; padding: 12px; font-size: 0.95rem; margin-top: 14px; }
+  .btn-green { background: var(--green); color: #052e16; }
+  .btn-blue { background: var(--blue); color: #fff; }
+  .btn-dark { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
+  .btn-danger { background: #7f1d1d; color: #fecaca; border: 1px solid #b91c1c; }
+  .ref-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .ref-chip { background: rgba(59,130,246,0.16); border: 1px solid rgba(59,130,246,0.4); color: #93c5fd; padding: 4px 9px; border-radius: 999px; font-size: 0.76rem; display: flex; align-items: center; gap: 6px; }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; background: var(--bg); border: 1px solid var(--border); padding: 9px 12px; border-radius: 9px; margin-top: 10px; }
+  .progress-wrap { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 14px; }
+  .bar-bg { height: 10px; background: #1e293b; border-radius: 999px; overflow: hidden; margin-top: 8px; }
+  .bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--green)); transition: width 0.3s; }
+  .logs {
+    background: #07090d; border: 1px solid var(--border); border-radius: 9px; padding: 10px;
+    height: 150px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.76rem; color: #cbd5e1; white-space: pre-wrap;
+  }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin: 14px 0; padding: 12px; background: var(--panel-2); border-radius: 11px; border: 1px solid var(--border); }
+  .shots-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }
+  .shot-card { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+  .shot-head { padding: 9px 12px; background: var(--panel-2); display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); font-size: 0.82rem; font-weight: 700; }
+  .media-box { position: relative; aspect-ratio: 4 / 5; background: #050608; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .media-box video, .media-box img { width: 100%; height: 100%; object-fit: cover; }
+  .shot-body { padding: 11px; display: flex; flex-direction: column; gap: 7px; flex: 1; }
+  .shot-body input, .shot-body textarea { font-size: 0.78rem; padding: 6px 8px; min-height: 44px; }
+  .sfx-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+  .sfx-tag { font-size: 0.68rem; background: rgba(249,115,22,0.16); color: #fdba74; border: 1px solid rgba(249,115,22,0.35); padding: 2px 6px; border-radius: 6px; }
+  .final-banner { background: linear-gradient(135deg, rgba(16,185,129,0.16), rgba(59,130,246,0.16)); border: 1px solid rgba(16,185,129,0.45); border-radius: 12px; padding: 14px; margin-bottom: 16px; display: none; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <span>⚡ AI COMIC FIGHT STUDIO</span>
+    <span class="badge">4:5 CINEMA • FREE KAGGLE T4</span>
+  </div>
+  <div class="telemetry">
+    <div class="pill">Working Disk: <strong id="telWork">--</strong></div>
+    <div class="pill">Temp Cache: <strong id="telTemp">--</strong></div>
+    <div class="pill">GPUs: <strong id="telGpu">--</strong></div>
+    <button class="btn btn-danger" onclick="shutdownStudio()">⏻ Shutdown Studio</button>
+  </div>
+</header>
+
+<div class="container">
+  <div>
+    <div class="card">
+      <h2>1. Script & Story Setup</h2>
+      <label>Project Title</label>
+      <input type="text" id="projTitle" value="Scarlet Witch vs Doom — Final Battle" />
+
+      <label>Fight Script (Hindi / Hinglish / English)</label>
+      <textarea id="scriptInput" placeholder="Example:
+Wanda: Tumne mere bachon ko chot pahuchane ki himmat kaise ki!
+Doctor Doom: Tumhari chaos magic mere shield ko nahi tod sakti.
+Wanda: Aaj tumhara khel khatam! (Red energy blast collides with green shield)
+Doctor Doom: Aaaah! Yeh shakti..."></textarea>
+
+      <label>Priority 1 Character Reference Photos (Optional)</label>
+      <div class="row-2">
+        <input type="text" id="refCharName" placeholder="Character name (e.g. Wanda)" />
+        <input type="file" id="refCharFile" accept="image/*" />
+      </div>
+      <button class="btn btn-dark" style="width:100%; margin-top:7px;" onclick="uploadRefImage()">+ Lock Character Reference Image</button>
+      <div class="ref-list" id="refChips"></div>
+      <div style="font-size:0.74rem; color:var(--muted); margin-top:5px;">
+        *Jin characters ki photo upload nahi karoge, system unka look automatically internet se fetch karke locked comic style mein bana dega.
+      </div>
+
+      <div class="row-2">
+        <div>
+          <label>Animation Engine</label>
+          <select id="videoMode">
+            <option value="fast_wan5b">Wan 2.2 Fast (5B — ~40s/shot)</option>
+            <option value="ultra_wan14b">Wan 2.1 Ultra (14B — Max Physics)</option>
+            <option value="instant_motion">Instant Motion Draft (Zero Wait)</option>
+          </select>
+        </div>
+        <div>
+          <label>Hindi Voice Engine (100% Free)</label>
+          <select id="voiceMode">
+            <option value="indic_parler">Indic Parler-TTS (Emotional Multi-Actor)</option>
+            <option value="edge_actor">Neural Hindi + Actor Pitch/EQ</option>
+          </select>
+        </div>
+      </div>
+
+      <label>Cinematic Background Music (Auto-Ducks on Dialogue)</label>
+      <select id="bgmChoice">
+        <option value="epic_battle">Epic Orchestral Battle</option>
+        <option value="dark_tension">Dark Villain Tension</option>
+        <option value="emotional_rise">Emotional Sacrifice Rise</option>
+        <option value="none">No BGM (SFX + Voice Only)</option>
+      </select>
+
+      <div class="toggle-row">
+        <span style="font-size:0.83rem; font-weight:600;">Channel Watermark Branding</span>
+        <input type="checkbox" id="brandToggle" checked style="width:18px; height:18px; accent-color:var(--accent);" />
+      </div>
+      <input type="text" id="channelName" value="MADE IN FLICK.ART" placeholder="Enter your channel name..." style="margin-top:7px;" />
+
+      <button class="btn btn-primary" id="startBtn" onclick="startGeneration()">🚀 Generate Comic Fight Shots</button>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
+      <h2>2. Crash-Proof Save Points</h2>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-dark" style="flex:1;" onclick="downloadCheckpoint()">💾 Save Checkpoint (.zip)</button>
+        <label class="btn btn-dark" style="flex:1; margin:0; cursor:pointer;">
+          📂 Load Checkpoint
+          <input type="file" accept=".zip" style="display:none;" onchange="uploadCheckpoint(this)" />
+        </label>
+      </div>
+      <label style="margin-top:12px;">Switch Saved Project</label>
+      <select id="projectSwitcher" onchange="loadProject(this.value)">
+        <option value="">-- Current / Recent Projects --</option>
+      </select>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <div class="progress-wrap">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <strong id="stageText" style="font-size:0.92rem;">Idle — Ready to generate</strong>
+          <span id="shotCounter" class="badge">0 / 0 Shots</span>
+        </div>
+        <div class="bar-bg"><div class="bar-fill" id="progressBar"></div></div>
+      </div>
+
+      <div class="logs" id="logBox">Waiting for script input...</div>
+
+      <div class="final-banner" id="finalBanner">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+          <div>
+            <strong style="font-size:1rem; color:#6ee7b7;">✅ Final 1080x1920 Master Video Ready!</strong>
+            <div style="font-size:0.8rem; color:#cbd5e1;">4:5 centered cinema frame • Slim black bars • Hinglish subtitles • 3-Layer SFX + BGM</div>
+          </div>
+          <a id="finalDownloadLink" href="#" download class="btn btn-green">⬇ Download Final MP4</a>
+        </div>
+        <video id="finalPreviewPlayer" controls style="width:100%; max-height:420px; margin-top:12px; border-radius:10px; background:#000;"></video>
+      </div>
+
+      <div class="toolbar">
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <button class="btn btn-blue" id="batchRegenBtn" onclick="regenerateSelected()" disabled>
+            🔄 Regenerate Selected (<span id="selCount">0</span>)
+          </button>
+          <button class="btn btn-dark" onclick="refreshCurrentProject()">↻ Refresh Cards</button>
+        </div>
+        <button class="btn btn-green" id="finalRenderBtn" onclick="renderFinalOutput()" disabled>
+          🎬 Generate Final Output
+        </button>
+      </div>
+
+      <div class="shots-grid" id="shotsGrid"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+  let currentProjectId = "";
+  let currentProjectData = null;
+  let uploadedRefs = {};
+  let selectedShots = new Set();
+
+  function connectWS() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.telemetry) updateTelemetry(msg.telemetry);
+      if (msg.state) updateStateUI(msg.state);
+    };
+    ws.onclose = () => setTimeout(connectWS, 2500);
+  }
+
+  function updateTelemetry(tel) {
+    document.getElementById("telWork").textContent = `${tel.working_disk.free_gb} GB free / ${tel.working_disk.total_gb} GB`;
+    document.getElementById("telTemp").textContent = `${tel.temp_disk.free_gb} GB free`;
+    if (tel.gpus && tel.gpus.length) {
+      document.getElementById("telGpu").textContent = tel.gpus.map(g => `T4-${g.id}: ${g.used_gb}/${g.total_gb}GB`).join(" | ");
+    } else {
+      document.getElementById("telGpu").textContent = "CPU Mode";
+    }
+  }
+
+  function updateStateUI(st) {
+    document.getElementById("stageText").textContent = st.stage || "Idle";
+    const total = st.total_shots || 0;
+    const done = st.completed_shots || 0;
+    document.getElementById("shotCounter").textContent = `${done} / ${total} Shots`;
+
+    let pct = 0;
+    if (st.status === "completed" || st.status === "review_ready") pct = 100;
+    else if (st.stage_index) {
+      const base = ((st.stage_index - 1) / (st.total_stages || 5)) * 100;
+      const sub = total > 0 ? (done / total) * (100 / (st.total_stages || 5)) : 0;
+      pct = Math.min(98, Math.round(base + sub));
+    }
+    document.getElementById("progressBar").style.width = `${pct}%`;
+
+    const logBox = document.getElementById("logBox");
+    if (st.logs && st.logs.length) {
+      logBox.textContent = st.logs.join("\n");
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    const busy = st.status === "running" || st.status === "rendering";
+    document.getElementById("startBtn").disabled = busy;
+
+    if (st.project_id && st.project_id !== currentProjectId) {
+      currentProjectId = st.project_id;
+    }
+    if (currentProjectId && (st.status === "review_ready" || st.status === "completed" || done > 0)) {
+      loadProject(currentProjectId);
+    }
+  }
+
+  async function uploadRefImage() {
+    const cname = document.getElementById("refCharName").value.trim();
+    const fileInput = document.getElementById("refCharFile");
+    if (!cname || !fileInput.files.length) {
+      alert("Character ka naam aur image dono select karein.");
+      return;
+    }
+    const fd = new FormData();
+    fd.append("character_name", cname);
+    fd.append("file", fileInput.files[0]);
+    const res = await fetch("/api/upload-reference", { method: "POST", body: fd });
+    const data = await res.json();
+    uploadedRefs[data.character_name] = data.path;
+    document.getElementById("refCharName").value = "";
+    fileInput.value = "";
+    renderRefChips();
+  }
+
+  function renderRefChips() {
+    const box = document.getElementById("refChips");
+    box.innerHTML = "";
+    Object.keys(uploadedRefs).forEach(k => {
+      const chip = document.createElement("div");
+      chip.className = "ref-chip";
+      chip.innerHTML = `<span>🖼 ${k} (Priority 1)</span> <b style="cursor:pointer;" onclick="delete uploadedRefs['${k}']; renderRefChips();">×</b>`;
+      box.appendChild(chip);
+    });
+  }
+
+  async function startGeneration() {
+    const script = document.getElementById("scriptInput").value.trim();
+    if (!script) {
+      alert("Pehle apni fight script paste karein!");
+      return;
+    }
+    selectedShots.clear();
+    updateSelectedCount();
+    document.getElementById("finalBanner").style.display = "none";
+
+    const payload = {
+      title: document.getElementById("projTitle").value.trim() || "Comic Fight Short",
+      script,
+      video_mode: document.getElementById("videoMode").value,
+      voice_mode: document.getElementById("voiceMode").value,
+      bgm_choice: document.getElementById("bgmChoice").value,
+      branding_enabled: document.getElementById("brandToggle").checked,
+      channel_name: document.getElementById("channelName").value.trim(),
+      uploaded_refs: uploadedRefs,
+    };
+    const res = await fetch("/api/projects/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const out = await res.json();
+    currentProjectId = out.project_id;
+    refreshProjectList();
+  }
+
+  async function loadProject(pid) {
+    if (!pid) return;
+    currentProjectId = pid;
+    const res = await fetch(`/api/projects/${pid}`);
+    if (!res.ok) return;
+    currentProjectData = await res.json();
+    renderShotCards(currentProjectData);
+
+    const anyVideo = (currentProjectData.shots || []).some(s => s.has_video);
+    document.getElementById("finalRenderBtn").disabled = !anyVideo;
+
+    const banner = document.getElementById("finalBanner");
+    if (currentProjectData.has_final) {
+      const url = `/api/projects/${pid}/download-final?t=${Date.now()}`;
+      banner.style.display = "block";
+      document.getElementById("finalDownloadLink").href = url;
+      document.getElementById("finalPreviewPlayer").src = url;
+    } else {
+      banner.style.display = "none";
+    }
+  }
+
+  function refreshCurrentProject() {
+    if (currentProjectId) loadProject(currentProjectId);
+  }
+
+  function toggleShotSelect(sid, checked) {
+    if (checked) selectedShots.add(sid);
+    else selectedShots.delete(sid);
+    updateSelectedCount();
+  }
+
+  function updateSelectedCount() {
+    document.getElementById("selCount").textContent = selectedShots.size;
+    document.getElementById("batchRegenBtn").disabled = selectedShots.size === 0;
+  }
+
+  function renderShotCards(proj) {
+    const grid = document.getElementById("shotsGrid");
+    grid.innerHTML = "";
+    const ts = Date.now();
+    (proj.shots || []).forEach((shot, idx) => {
+      const sid = shot.shot_id;
+      const checked = selectedShots.has(sid) ? "checked" : "";
+      let mediaHtml = `<span style="color:var(--muted); font-size:0.8rem;">Queued...</span>`;
+      if (shot.has_video) {
+        mediaHtml = `<video src="/api/projects/${proj.project_id}/shot/${sid}/video?t=${ts}" controls loop muted playsinline></video>`;
+      } else if (shot.has_keyframe) {
+        mediaHtml = `<img src="/api/projects/${proj.project_id}/shot/${sid}/image?t=${ts}" alt="${sid}" />`;
+      }
+
+      const sfxBadges = (shot.sfx_events || []).map(e => `<span class="sfx-tag">🔊 ${e.type}</span>`).join("");
+
+      const card = document.createElement("div");
+      card.className = "shot-card";
+      card.innerHTML = `
+        <div class="shot-head">
+          <label style="margin:0; display:flex; align-items:center; gap:7px; color:var(--text); cursor:pointer;">
+            <input type="checkbox" ${checked} onchange="toggleShotSelect('${sid}', this.checked)" style="width:16px; height:16px; accent-color:var(--blue);" />
+            <span>#${idx + 1} • ${sid.toUpperCase()} (${shot.duration}s)</span>
+          </label>
+          <span style="color:var(--muted); font-size:0.74rem;">${shot.shot_type}</span>
+        </div>
+        <div class="media-box">${mediaHtml}</div>
+        <div class="shot-body">
+          <div class="sfx-tags">${sfxBadges}</div>
+          <label style="margin:2px 0 0;">Hinglish Subtitle</label>
+          <input type="text" id="sub_${sid}" value="${(shot.hinglish_subtitle || "").replace(/"/g, '&quot;')}" />
+          <label style="margin:2px 0 0;">Visual & Motion Prompt</label>
+          <textarea id="prm_${sid}">${shot.image_prompt || ""}</textarea>
+          <button class="btn btn-dark" style="width:100%; margin-top:4px;" onclick="regenerateSingle('${sid}')">
+            🔄 Regenerate Only This Shot
+          </button>
+        </div>
+      `;
+      grid.appendChild(card);
+    });
+  }
+
+  function _collectShotEdits(shotIds) {
+    const edits = {};
+    shotIds.forEach(sid => {
+      const subEl = document.getElementById(`sub_${sid}`);
+      const prmEl = document.getElementById(`prm_${sid}`);
+      edits[sid] = {
+        hinglish_subtitle: subEl ? subEl.value : "",
+        image_prompt: prmEl ? prmEl.value : "",
+      };
+    });
+    return edits;
+  }
+
+  async function regenerateSingle(sid) {
+    if (!currentProjectId) return;
+    await fetch(`/api/projects/${currentProjectId}/regenerate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        shot_ids: [sid],
+        regenerate_keyframe: true,
+        updated_shots: _collectShotEdits([sid]),
+      }),
+    });
+  }
+
+  async function regenerateSelected() {
+    if (!currentProjectId || selectedShots.size === 0) return;
+    const ids = Array.from(selectedShots);
+    await fetch(`/api/projects/${currentProjectId}/regenerate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        shot_ids: ids,
+        regenerate_keyframe: true,
+        updated_shots: _collectShotEdits(ids),
+      }),
+    });
+  }
+
+  async function renderFinalOutput() {
+    if (!currentProjectId) return;
+    document.getElementById("finalRenderBtn").disabled = true;
+    await fetch(`/api/projects/${currentProjectId}/render-final`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        bgm_choice: document.getElementById("bgmChoice").value,
+        branding_enabled: document.getElementById("brandToggle").checked,
+        channel_name: document.getElementById("channelName").value.trim(),
+      }),
+    });
+    loadProject(currentProjectId);
+  }
+
+  function downloadCheckpoint() {
+    if (!currentProjectId) {
+      alert("Koi active project nahi hai.");
+      return;
+    }
+    window.location.href = `/api/projects/${currentProjectId}/save-checkpoint`;
+  }
+
+  async function uploadCheckpoint(inputEl) {
+    if (!inputEl.files.length) return;
+    const fd = new FormData();
+    fd.append("file", inputEl.files[0]);
+    const res = await fetch("/api/projects/load-checkpoint", { method: "POST", body: fd });
+    const data = await res.json();
+    inputEl.value = "";
+    await refreshProjectList();
+    loadProject(data.project_id);
+  }
+
+  async function refreshProjectList() {
+    const res = await fetch("/api/projects");
+    const data = await res.json();
+    const sel = document.getElementById("projectSwitcher");
+    sel.innerHTML = `<option value="">-- Select Saved Project --</option>`;
+    (data.projects || []).forEach(p => {
+      const opt = document.createElement("option");
+      opt.value = p.project_id;
+      opt.textContent = `${p.title} (${p.shot_count} shots)${p.has_final ? " ✅" : ""}`;
+      if (p.project_id === currentProjectId) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  async function shutdownStudio() {
+    if (!confirm("Studio server band karein? (Iske baad Kaggle par Stop Session zaroor dabana taaki GPU quota bache.)")) return;
+    await fetch("/api/shutdown", { method: "POST" });
+    document.getElementById("stageText").textContent = "Server Stopped — Click Stop Session on Kaggle tab.";
+  }
+
+  connectWS();
+  refreshProjectList();
+  setInterval(() => fetch("/api/telemetry").then(r => r.json()).then(d => updateTelemetry(d.telemetry)), 8000);
+</script>
+</body>
+</html>
