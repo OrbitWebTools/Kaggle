@@ -4,13 +4,13 @@ from typing import Dict, Any, List, Optional
 
 import torch
 import soundfile as sf
-from diffusers import AudioLDM2Pipeline
+from diffusers import AudioLDMPipeline
 
 from engine.gpu_manager import flush_vram, get_available_devices
 
 
 BGM_PROMPTS = {
-    "epic_battle": "epic cinematic superhero orchestral battle music, deep hans zimmer brass horns, booming taiko war drums, heroic tension, film score",
+    "epic_battle": "epic cinematic superhero orchestral battle music, deep brass horns, booming taiko war drums, heroic tension, film score",
     "dark_tension": "dark ominous superhero villain film score, deep cello strings, eerie cinematic sub bass pulse, suspenseful movie soundtrack",
     "emotional_rise": "emotional heroic orchestral strings building up to epic climax, poignant cinematic movie soundtrack",
 }
@@ -23,23 +23,22 @@ def generate_cinematic_sfx_and_bgm(
     log_cb=None,
 ) -> Optional[Path]:
     """
-    Runs AudioLDM2 (native Diffusers pipeline, ~5GB VRAM on T4) to generate REAL,
-    movie-grade foley SFX per shot (hammer drop, slap, punch, pain, energy blast, shield clash)
-    plus a real orchestral BGM track — then flushes VRAM cleanly.
+    Runs AudioLDM Large (cvssp/audioldm-l-full via native AudioLDMPipeline).
+    Uses CLAP text encoder (NO GPT2Model / GenerationMixin bug on transformers>=4.48!)
+    to generate real movie foley SFX per shot + orchestral BGM, then flushes VRAM.
     """
     devices = get_available_devices()
     if devices[0] == "cpu":
-        raise RuntimeError("CUDA GPU required for AudioLDM2 Cinematic SFX generation!")
+        raise RuntimeError("CUDA GPU required for AudioLDM Cinematic SFX generation!")
 
-    model_id = "cvssp/audioldm2"
+    model_id = "cvssp/audioldm-l-full"
     if log_cb:
         log_cb(f"Loading Cinematic AI Sound Engine ({model_id}) on {devices[0]}...")
 
-    pipe = AudioLDM2Pipeline.from_pretrained(model_id, torch_dtype=torch.float16).to(devices[0])
+    pipe = AudioLDMPipeline.from_pretrained(model_id, torch_dtype=torch.float16).to(devices[0])
     bgm_path: Optional[Path] = None
 
     try:
-        # 1. Generate per-shot micro-detailed foley SFX
         for shot in shots:
             shot_dir = project_dir / "shots" / shot["shot_id"]
             shot_dir.mkdir(parents=True, exist_ok=True)
@@ -59,7 +58,6 @@ def generate_cinematic_sfx_and_bgm(
 
             sf.write(str(raw_sfx), audio, 16000)
 
-            # Master to 44.1kHz stereo, clean fade-in/out, keep SFX punchy without drowning dialogue
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-i", str(raw_sfx),
@@ -78,9 +76,8 @@ def generate_cinematic_sfx_and_bgm(
             )
             raw_sfx.unlink(missing_ok=True)
             if log_cb:
-                log_cb(f"Cinematic SFX generated for {shot['shot_id']}: {sfx_prompt[:65]}...")
+                log_cb(f"Cinematic SFX ready for {shot['shot_id']}: {sfx_prompt[:65]}...")
 
-        # 2. Generate real orchestral BGM track once per project if requested
         if bgm_choice and bgm_choice != "none" and bgm_choice in BGM_PROMPTS:
             bgm_path = project_dir / f"bgm_{bgm_choice}.wav"
             if not bgm_path.exists():
