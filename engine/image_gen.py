@@ -1,4 +1,5 @@
 import random
+import threading
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from PIL import Image
@@ -16,6 +17,8 @@ from config import (
 )
 from engine.gpu_manager import flush_vram, run_parallel_on_gpus
 
+_LOAD_LOCK = threading.Lock()
+
 
 def _build_full_prompt(shot: Dict[str, Any], bible: Dict[str, Dict[str, Any]]) -> str:
     char_descs = []
@@ -27,13 +30,11 @@ def _build_full_prompt(shot: Dict[str, Any], bible: Dict[str, Dict[str, Any]]) -
 
     char_block = ", ".join(char_descs) if char_descs else "superhero comic warrior"
     base_scene = shot.get("image_prompt", "")
-    # Keep prompt concise & impactful for SDXL CLIP token budget
     prompt = f"{MASTER_COMIC_STYLE_POSITIVE}, {char_block}, {base_scene}"
     return prompt[:420]
 
 
 def _pick_priority1_ref_image(shot: Dict[str, Any], bible: Dict[str, Dict[str, Any]]) -> Optional[Image.Image]:
-    """Only applies IP-Adapter image conditioning for Priority-1 user-uploaded reference photos."""
     candidates = []
     speaker = shot.get("speaker", "")
     if speaker and speaker in bible:
@@ -58,8 +59,8 @@ def generate_keyframes_for_shots(
     on_shot_image_done=None,
 ):
     """
-    Generates crisp 4:5 (896x1120 -> 1080x1350) Marvel What If / Comic Anime keyframes
-    using Animagine XL 3.1 on Dual T4 GPUs. NEVER generates blurred placeholder boxes.
+    Generates crisp 4:5 (896x1120 -> 1080x1350) Comic Anime keyframes
+    using Animagine XL 3.1 across Dual T4 GPUs with thread-safe model download lock.
     """
     if not shots:
         return
@@ -83,32 +84,32 @@ def generate_keyframes_for_shots(
         cache_key = f"_sdxl_pipe_{device}"
         pipe = getattr(_gpu_worker, cache_key, None)
         if pipe is None:
-            if log_cb:
-                log_cb(f"[{device}] Loading Animagine XL 3.1 (SDXL Comic Engine)...")
-            pipe = StableDiffusionXLPipeline.from_pretrained(
-                model_id,
-                torch_dtype=torch.float16,
-                use_safetensors=True,
-            )
-            pipe.scheduler = EulerAncestralDiscreteScheduler.from_config(pipe.scheduler.config)
-            pipe.to(device)
-            pipe.enable_vae_slicing()
-            pipe.enable_vae_tiling()
+            with _LOAD_LOCK:
+                if log_cb:
+                    log_cb(f"[{device}] Loading Animagine XL 3.1 (SDXL Comic Engine)...")
+                pipe = StableDiffusionXLPipeline.from_pretrained(
+                    model_id,
+                    torch_dtype=torch.float16,
+                    use_safetensors=True,
+                )
+                pipe.scheduler = EulerAncestralDiscreteScheduler.from_config(pipe.scheduler.config)
+                pipe.to(device)
+                pipe.enable_vae_slicing()
+                pipe.enable_vae_tiling()
 
-            pipe._has_ip_adapter = False
-            if needs_ip_adapter:
-                try:
-                    pipe.load_ip_adapter(
-                        "h94/IP-Adapter",
-                        subfolder="sdxl_models",
-                        weight_name="ip-adapter-plus_sdxl_vit-h.safetensors",
-                    )
-                    pipe._has_ip_adapter = True
-                except Exception as ip_err:
-                    if log_cb:
-                        log_cb(f"[{device}] IP-Adapter optional skip ({ip_err}); continuing with SDXL prompt lock.")
-
-            setattr(_gpu_worker, cache_key, pipe)
+                pipe._has_ip_adapter = False
+                if needs_ip_adapter:
+                    try:
+                        pipe.load_ip_adapter(
+                            "h94/IP-Adapter",
+                            subfolder="sdxl_models",
+                            weight_name="ip-adapter-plus_sdxl_vit-h.safetensors",
+                        )
+                        pipe._has_ip_adapter = True
+                    except Exception as ip_err:
+                        if log_cb:
+                            log_cb(f"[{device}] IP-Adapter optional skip ({ip_err}); using SDXL prompt lock.")
+                setattr(_gpu_worker, cache_key, pipe)
 
         seed = random.randint(10000, 99999999)
         generator = torch.Generator(device=device).manual_seed(seed)
