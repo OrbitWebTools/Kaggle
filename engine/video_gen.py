@@ -40,8 +40,6 @@ def _ffmpeg_dynamic_motion_clip(keyframe_path: Path, out_mp4: Path, duration: fl
 
 
 def _conform_video_to_4x5(src_mp4: Path, dest_mp4: Path, duration: float):
-    """Conforms AI-generated clip cleanly to 1080x1350 @ 24fps, matching target shot duration."""
-    # Check actual clip duration and gently adjust PTS if needed so clip fills exact shot duration
     out = subprocess.check_output(
         [
             "ffprobe", "-v", "error", "-show_entries", "format=duration",
@@ -78,11 +76,12 @@ def animate_shots(
     on_shot_video_done=None,
 ):
     """
-    Animates crisp 4:5 comic keyframes into real AI-animated action clips across Dual T4 GPUs:
-      - 'ltx_video': Lightricks/LTX-Video (Fast, 2B params, native T4 15GB VRAM friendly)
-      - 'svd_xt': stabilityai/stable-video-diffusion-img2vid-xt (Ultra-stable fluid I2V)
-      - 'wan_5b': Wan-AI/Wan2.2-TI2V-5B-Diffusers (Heavy physics, CPU offload)
-      - 'instant_motion': Fast kinetic zoom/camera pan (only if user selects it)
+    Animates crisp 4:5 comic keyframes into real AI-animated action clips:
+      - 'ltx_video': Lightricks/LTX-Video in bfloat16 (prevents T5-XXL fp16 NaN black frames
+                     & loads 1 shared offloaded pipeline so Kaggle 29GB CPU RAM never OOMs)
+      - 'svd_xt': stabilityai/stable-video-diffusion-img2vid-xt (runs parallel across Dual T4s!)
+      - 'wan_5b': Wan-AI/Wan2.2-TI2V-5B-Diffusers (single offloaded pipeline in bfloat16)
+      - 'instant_motion': Fast kinetic zoom/pan (only if explicitly selected)
     """
     if not shots:
         return
@@ -90,76 +89,131 @@ def animate_shots(
     if video_mode != "instant_motion" and not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU required for AI Video Animation!")
 
-    def _video_worker(shot: Dict[str, Any], device: str):
-        shot_dir = project_dir / "shots" / shot["shot_id"]
-        keyframe_path = shot_dir / "keyframe.png"
-        raw_clip_path = shot_dir / "clip_raw.mp4"
-        duration = float(shot.get("duration", 2.8))
-
+    def _backup_old(shot_dir: Path, raw_clip_path: Path):
         if raw_clip_path.exists():
             ver = 1
             while (shot_dir / f"clip_raw_v{ver}.mp4").exists():
                 ver += 1
             shutil.copy2(raw_clip_path, shot_dir / f"clip_raw_v{ver}.mp4")
 
-        if video_mode == "instant_motion":
-            _ffmpeg_dynamic_motion_clip(keyframe_path, raw_clip_path, duration, shot.get("shot_type", ""))
-            return str(raw_clip_path)
+    if video_mode == "instant_motion":
+        for shot in shots:
+            shot_dir = project_dir / "shots" / shot["shot_id"]
+            raw_clip_path = shot_dir / "clip_raw.mp4"
+            _backup_old(shot_dir, raw_clip_path)
+            _ffmpeg_dynamic_motion_clip(
+                shot_dir / "keyframe.png", raw_clip_path, float(shot.get("duration", 2.8)), shot.get("shot_type", "")
+            )
+            if on_shot_video_done:
+                on_shot_video_done(shot["shot_id"], str(raw_clip_path))
+        return
 
-        gpu_idx = int(device.split(":")[1]) if ":" in device else 0
-        cache_key = f"_vid_pipe_{device}_{video_mode}"
-        pipe = getattr(_video_worker, cache_key, None)
-
-        motion_prompt = (
-            f"{shot.get('motion_prompt', 'Dynamic comic anime action motion')}, "
-            "2D comic animation, glowing energy sparks, smooth fluid movement, sharp black ink lines"
-        )
-
-        if video_mode == "ltx_video":
-            from diffusers import LTXImageToVideoPipeline
-            if pipe is None:
+    # Heavy T5-based video pipelines (LTX-Video & Wan 5B): use 1 offloaded pipeline + bfloat16
+    # so Kaggle 29GB RAM never OOMs and T5-XXL never produces fp16 NaN black frames!
+    if video_mode in {"ltx_video", "wan_5b"}:
+        pipe = None
+        try:
+            if video_mode == "ltx_video":
+                from diffusers import LTXImageToVideoPipeline
                 if log_cb:
-                    log_cb(f"[{device}] Loading LTX-Video I2V Engine (T4-Optimized)...")
+                    log_cb("[cuda:0] Loading LTX-Video I2V Engine (bfloat16, CPU-offload safe)...")
                 pipe = LTXImageToVideoPipeline.from_pretrained(
                     "Lightricks/LTX-Video",
-                    torch_dtype=torch.float16,
+                    torch_dtype=torch.bfloat16,
                 )
-                pipe.enable_model_cpu_offload(gpu_id=gpu_idx)
+                pipe.enable_model_cpu_offload(gpu_id=0)
                 pipe.vae.enable_tiling()
-                setattr(_video_worker, cache_key, pipe)
-
-            # LTX requires width/height divisible by 32 and frames = 8k + 1
-            init_img = Image.open(keyframe_path).convert("RGB").resize((512, 640))
-            num_frames = 57  # ~2.4s at 24fps
-            with torch.no_grad():
-                frames = pipe(
-                    image=init_img,
-                    prompt=motion_prompt,
-                    negative_prompt="worst quality, blurry, jittery, distorted face, static, deformed",
-                    width=512,
-                    height=640,
-                    num_frames=num_frames,
-                    num_inference_steps=30,
-                    guidance_scale=3.5,
-                ).frames[0]
-            tmp_mp4 = shot_dir / "ai_raw.mp4"
-            export_to_video(frames, str(tmp_mp4), fps=24)
-            _conform_video_to_4x5(tmp_mp4, raw_clip_path, duration)
-            tmp_mp4.unlink(missing_ok=True)
-            return str(raw_clip_path)
-
-        elif video_mode == "svd_xt":
-            from diffusers import StableVideoDiffusionPipeline
-            if pipe is None:
+            else:
+                from diffusers import WanImageToVideoPipeline
                 if log_cb:
-                    log_cb(f"[{device}] Loading Stable Video Diffusion XT...")
-                pipe = StableVideoDiffusionPipeline.from_pretrained(
-                    "stabilityai/stable-video-diffusion-img2vid-xt",
-                    torch_dtype=torch.float16,
-                    variant="fp16",
+                    log_cb("[cuda:0] Loading Wan 2.2 TI2V 5B (bfloat16, CPU-offload safe)...")
+                pipe = WanImageToVideoPipeline.from_pretrained(
+                    "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+                    torch_dtype=torch.bfloat16,
                 )
-                pipe.enable_model_cpu_offload(gpu_id=gpu_idx)
-                setattr(_video_worker, cache_key, pipe)
+                pipe.enable_model_cpu_offload(gpu_id=0)
+
+            for shot in shots:
+                shot_dir = project_dir / "shots" / shot["shot_id"]
+                keyframe_path = shot_dir / "keyframe.png"
+                raw_clip_path = shot_dir / "clip_raw.mp4"
+                duration = float(shot.get("duration", 2.8))
+                _backup_old(shot_dir, raw_clip_path)
+
+                motion_prompt = (
+                    f"{shot.get('motion_prompt', 'Dynamic comic anime action motion')}, "
+                    "2D comic animation, glowing energy sparks, smooth fluid movement, sharp black ink lines"
+                )
+
+                tmp_mp4 = shot_dir / "ai_raw.mp4"
+                if video_mode == "ltx_video":
+                    init_img = Image.open(keyframe_path).convert("RGB").resize((512, 640))
+                    with torch.no_grad():
+                        frames = pipe(
+                            image=init_img,
+                            prompt=motion_prompt,
+                            negative_prompt="worst quality, blurry, jittery, distorted face, static, deformed",
+                            width=512,
+                            height=640,
+                            num_frames=57,
+                            num_inference_steps=30,
+                            guidance_scale=3.5,
+                        ).frames[0]
+                    export_to_video(frames, str(tmp_mp4), fps=24)
+                else:
+                    init_img = Image.open(keyframe_path).convert("RGB").resize((576, 720))
+                    with torch.no_grad():
+                        frames = pipe(
+                            image=init_img,
+                            prompt=motion_prompt,
+                            negative_prompt="blurry, static, deformed face, morphing limbs, low quality",
+                            height=720,
+                            width=576,
+                            num_frames=41,
+                            guidance_scale=5.0,
+                            num_inference_steps=26,
+                        ).frames[0]
+                    export_to_video(frames, str(tmp_mp4), fps=16)
+
+                _conform_video_to_4x5(tmp_mp4, raw_clip_path, duration)
+                tmp_mp4.unlink(missing_ok=True)
+                if on_shot_video_done:
+                    on_shot_video_done(shot["shot_id"], str(raw_clip_path))
+        finally:
+            if pipe is not None:
+                del pipe
+            flush_vram()
+            if log_cb:
+                log_cb("AI Video Animation complete — VRAM flushed.")
+        return
+
+    # SVD-XT is lightweight (~4.5GB) -> safe to run parallel across both T4 GPUs!
+    if video_mode == "svd_xt":
+        import threading
+        svd_lock = threading.Lock()
+
+        def _svd_worker(shot: Dict[str, Any], device: str):
+            shot_dir = project_dir / "shots" / shot["shot_id"]
+            keyframe_path = shot_dir / "keyframe.png"
+            raw_clip_path = shot_dir / "clip_raw.mp4"
+            duration = float(shot.get("duration", 2.8))
+            _backup_old(shot_dir, raw_clip_path)
+
+            gpu_idx = int(device.split(":")[1]) if ":" in device else 0
+            cache_key = f"_svd_pipe_{device}"
+            pipe = getattr(_svd_worker, cache_key, None)
+            if pipe is None:
+                from diffusers import StableVideoDiffusionPipeline
+                with svd_lock:
+                    if log_cb:
+                        log_cb(f"[{device}] Loading Stable Video Diffusion XT...")
+                    pipe = StableVideoDiffusionPipeline.from_pretrained(
+                        "stabilityai/stable-video-diffusion-img2vid-xt",
+                        torch_dtype=torch.float16,
+                        variant="fp16",
+                    )
+                    pipe.enable_model_cpu_offload(gpu_id=gpu_idx)
+                    setattr(_svd_worker, cache_key, pipe)
 
             init_img = Image.open(keyframe_path).convert("RGB").resize((576, 720))
             with torch.no_grad():
@@ -177,49 +231,19 @@ def animate_shots(
             tmp_mp4.unlink(missing_ok=True)
             return str(raw_clip_path)
 
-        elif video_mode == "wan_5b":
-            from diffusers import WanImageToVideoPipeline
-            if pipe is None:
-                if log_cb:
-                    log_cb(f"[{device}] Loading Wan 2.2 TI2V 5B (High Action)...")
-                pipe = WanImageToVideoPipeline.from_pretrained(
-                    "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
-                    torch_dtype=torch.float16,
-                )
-                pipe.enable_model_cpu_offload(gpu_id=gpu_idx)
-                setattr(_video_worker, cache_key, pipe)
+        try:
+            run_parallel_on_gpus(
+                shots,
+                _svd_worker,
+                on_item_done=lambda shot, path: on_shot_video_done(shot["shot_id"], path) if on_shot_video_done else None,
+            )
+        finally:
+            for attr in list(dir(_svd_worker)):
+                if attr.startswith("_svd_pipe_"):
+                    delattr(_svd_worker, attr)
+            flush_vram()
+            if log_cb:
+                log_cb("SVD-XT Animation complete — VRAM flushed.")
+        return
 
-            init_img = Image.open(keyframe_path).convert("RGB").resize((576, 720))
-            with torch.no_grad():
-                frames = pipe(
-                    image=init_img,
-                    prompt=motion_prompt,
-                    negative_prompt="blurry, static, deformed face, morphing limbs, low quality",
-                    height=720,
-                    width=576,
-                    num_frames=41,
-                    guidance_scale=5.0,
-                    num_inference_steps=26,
-                ).frames[0]
-            tmp_mp4 = shot_dir / "ai_raw.mp4"
-            export_to_video(frames, str(tmp_mp4), fps=16)
-            _conform_video_to_4x5(tmp_mp4, raw_clip_path, duration)
-            tmp_mp4.unlink(missing_ok=True)
-            return str(raw_clip_path)
-
-        else:
-            raise ValueError(f"Unknown video_mode: {video_mode}")
-
-    try:
-        run_parallel_on_gpus(
-            shots,
-            _video_worker,
-            on_item_done=lambda shot, path: on_shot_video_done(shot["shot_id"], path) if on_shot_video_done else None,
-        )
-    finally:
-        for attr in list(dir(_video_worker)):
-            if attr.startswith("_vid_pipe_"):
-                delattr(_video_worker, attr)
-        flush_vram()
-        if log_cb:
-            log_cb("AI Video Animation complete — VRAM flushed.")
+    raise ValueError(f"Unknown video_mode: {video_mode}")
